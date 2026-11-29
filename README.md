@@ -17,7 +17,7 @@ The objective is not to build a collection of disconnected AI features. The obje
 | Repository Version | v0.98 |
 | Current Development Milestone | v0.99 — Core Architecture Hardening |
 | Milestone Status | In Progress |
-| Latest Full Regression | 2522 passed / 0 failed |
+| Latest Full Regression | 2530 passed / 0 failed |
 | Python | 3.13+ |
 | Architecture | Foundation Development |
 | Development Philosophy | Architecture First |
@@ -512,7 +512,7 @@ The shared event-store integration was validated with:
 ```text
 Agent orchestrator context tests: 36 passed
 Agent orchestrator tests:         17 passed
-Full regression:                 2522 passed
+Full regression:                 2530 passed
 Failures:                            0
 ```
 
@@ -845,6 +845,37 @@ SQLite persistence is available through:
 ```text
 SQLiteExecutionEventPersistence
 ```
+
+The SQLite persistence implementation provides:
+
+- A persistent `execution_events` table.
+- An index on `execution_id` for execution-scoped event queries.
+- Preservation of existing event records when the index is added to an existing database.
+- Event retrieval in insertion order.
+- Direct latest-event retrieval using the database insertion key (`id`), rather than loading every event for an execution.
+- Transaction rollback when `save()` or `clear()` encounters a database failure.
+- Connection cleanup when SQLite initialization fails after a connection has been opened.
+
+`get_latest()` retrieves one row using the equivalent query:
+
+```sql
+SELECT
+    event_type,
+    execution_id,
+    timestamp,
+    step_id,
+    step_index,
+    message,
+    metadata
+FROM execution_events
+WHERE execution_id = ?
+ORDER BY id DESC
+LIMIT 1
+```
+
+The ordering is based on insertion order, not the event timestamp.
+
+The SQLite persistence implementation and the in-memory `ExecutionEventStore` are distinct components. The presence of the SQLite persistence implementation does not, by itself, mean that the in-memory event store automatically writes to SQLite. Their runtime integration remains a separate architecture task and must be verified independently.
 
 The event architecture is separate from final execution-result construction.
 
@@ -1215,9 +1246,19 @@ The objective is **behavioral confidence and architectural stability**.
 ```text
 Agent orchestrator context tests: 36 passed
 Agent orchestrator tests:         17 passed
-Full regression:                 2522 passed
+Full regression:                 2530 passed
 Failures:                            0
 ```
+
+### SQLite Execution-Event Persistence Validation
+
+```text
+SQLite persistence tests: 52 passed
+Full regression:         2530 passed
+Failures:                    0
+```
+
+The SQLite persistence validation covers the persistence implementation. It does not establish automatic integration with the in-memory `ExecutionEventStore`; that runtime integration remains a separate architecture task.
 
 ### Historical v0.97 Baseline
 
@@ -1485,7 +1526,6 @@ Ultron/
 │   └── ...
 │
 ├── README.md
-├── CHANGELOG.md
 ├── requirements.txt
 └── ...
 ```
@@ -1677,7 +1717,7 @@ Current focus:            Shared ExecutionEventStore
                           Canonical dependency resolution
                           Controller / emitter consistency
                           Architecture hardening
-Full regression:          2522 passed
+Full regression:          2530 passed
 Failures:                 0
 Python:                   3.13+
 Architecture:             Foundation Development

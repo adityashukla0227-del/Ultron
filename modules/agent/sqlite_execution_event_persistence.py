@@ -62,6 +62,7 @@ class SQLiteExecutionEventPersistence(ExecutionEventPersistence):
 
         self.database_path = database_path
         self._lock = RLock()
+        connection = None
 
         try:
             self.database_path.parent.mkdir(
@@ -69,10 +70,11 @@ class SQLiteExecutionEventPersistence(ExecutionEventPersistence):
                 exist_ok=True,
             )
 
-            self._connection = sqlite3.connect(
+            connection = sqlite3.connect(
                 str(self.database_path),
                 check_same_thread=False,
             )
+            self._connection = connection
 
             self._connection.execute(
                 """
@@ -89,9 +91,22 @@ class SQLiteExecutionEventPersistence(ExecutionEventPersistence):
                 """
             )
 
+            self._connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_execution_events_execution_id
+                ON execution_events(execution_id)
+                """
+            )
+
             self._connection.commit()
 
         except sqlite3.Error as exc:
+            if connection is not None:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+
             raise ExecutionEventPersistenceError(
                 f"Failed to initialize SQLite persistence: {exc}"
             ) from exc
@@ -141,31 +156,36 @@ class SQLiteExecutionEventPersistence(ExecutionEventPersistence):
 
         try:
             with self._lock:
-                self._connection.execute(
-                    """
-                    INSERT INTO execution_events (
-                        event_type,
-                        execution_id,
-                        timestamp,
-                        step_id,
-                        step_index,
-                        message,
-                        metadata
+                try:
+                    self._connection.execute(
+                        """
+                        INSERT INTO execution_events (
+                            event_type,
+                            execution_id,
+                            timestamp,
+                            step_id,
+                            step_index,
+                            message,
+                            metadata
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            event.event_type.value,
+                            event.execution_id,
+                            event.timestamp.isoformat(),
+                            event.step_id,
+                            event.step_index,
+                            event.message,
+                            self._serialize_metadata(event),
+                        ),
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        event.event_type.value,
-                        event.execution_id,
-                        event.timestamp.isoformat(),
-                        event.step_id,
-                        event.step_index,
-                        event.message,
-                        self._serialize_metadata(event),
-                    ),
-                )
 
-                self._connection.commit()
+                    self._connection.commit()
+
+                except Exception:
+                    self._connection.rollback()
+                    raise
 
         except sqlite3.Error as exc:
             raise ExecutionEventPersistenceError(
@@ -280,12 +300,39 @@ class SQLiteExecutionEventPersistence(ExecutionEventPersistence):
     ) -> ExecutionEvent | None:
         """Return the latest persisted event."""
 
-        events = self.get_events(execution_id)
+        self._validate_execution_id(execution_id)
 
-        if not events:
+        try:
+            with self._lock:
+                cursor = self._connection.execute(
+                    """
+                    SELECT
+                        event_type,
+                        execution_id,
+                        timestamp,
+                        step_id,
+                        step_index,
+                        message,
+                        metadata
+                    FROM execution_events
+                    WHERE execution_id = ?
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (execution_id,),
+                )
+
+                row = cursor.fetchone()
+
+        except sqlite3.Error as exc:
+            raise ExecutionEventPersistenceError(
+                f"Failed to retrieve latest execution event: {exc}"
+            ) from exc
+
+        if row is None:
             return None
 
-        return events[-1]
+        return self._row_to_event(row)
 
     def count(
         self,
@@ -366,20 +413,25 @@ class SQLiteExecutionEventPersistence(ExecutionEventPersistence):
 
         try:
             with self._lock:
-                if execution_id is None:
-                    self._connection.execute(
-                        "DELETE FROM execution_events"
-                    )
-                else:
-                    self._connection.execute(
-                        """
-                        DELETE FROM execution_events
-                        WHERE execution_id = ?
-                        """,
-                        (execution_id,),
-                    )
+                try:
+                    if execution_id is None:
+                        self._connection.execute(
+                            "DELETE FROM execution_events"
+                        )
+                    else:
+                        self._connection.execute(
+                            """
+                            DELETE FROM execution_events
+                            WHERE execution_id = ?
+                            """,
+                            (execution_id,),
+                        )
 
-                self._connection.commit()
+                    self._connection.commit()
+
+                except Exception:
+                    self._connection.rollback()
+                    raise
 
         except sqlite3.Error as exc:
             raise ExecutionEventPersistenceError(

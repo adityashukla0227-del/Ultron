@@ -4,6 +4,7 @@ Tests for Ultron SQLite Execution Event Persistence.
 v0.47 — Persistent Execution History
 """
 
+import sqlite3
 from datetime import datetime, timezone
 
 import pytest
@@ -74,6 +75,79 @@ def test_persistence_creates_database(persistence):
     assert persistence.database_path.exists()
 
 
+def test_persistence_creates_execution_id_index(persistence):
+    """SQLite should index execution_id for execution-level queries."""
+
+    cursor = persistence._connection.execute(
+        "PRAGMA index_list(execution_events)"
+    )
+
+    indexes = cursor.fetchall()
+
+    index_names = [index[1] for index in indexes]
+
+    assert "idx_execution_events_execution_id" in index_names
+
+
+def test_existing_database_preserves_events_and_creates_index(tmp_path):
+    """Existing databases should retain events when the index is added."""
+
+    database_path = tmp_path / "existing_events.db"
+
+    first = SQLiteExecutionEventPersistence(database_path)
+    event = make_event(execution_id="existing-exec")
+    first.save(event)
+    first.close()
+
+    second = SQLiteExecutionEventPersistence(database_path)
+
+    try:
+        assert second.get_events("existing-exec") == [event]
+
+        cursor = second._connection.execute(
+            "PRAGMA index_list(execution_events)"
+        )
+        index_names = [row[1] for row in cursor.fetchall()]
+
+        assert "idx_execution_events_execution_id" in index_names
+    finally:
+        second.close()
+
+
+def test_constructor_closes_connection_on_initialization_failure(
+    tmp_path,
+    monkeypatch,
+):
+    """Constructor should close an opened connection if setup fails."""
+
+    database_path = tmp_path / "initialization_failure.db"
+
+    setup_connection = sqlite3.connect(str(database_path))
+    setup_connection.execute(
+        "CREATE TABLE execution_events (id INTEGER PRIMARY KEY)"
+    )
+    setup_connection.commit()
+    setup_connection.close()
+
+    connections = []
+    original_connect = sqlite3.connect
+
+    def tracked_connect(*args, **kwargs):
+        connection = original_connect(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+
+    with pytest.raises(ExecutionEventPersistenceError):
+        SQLiteExecutionEventPersistence(database_path)
+
+    assert len(connections) == 1
+
+    with pytest.raises(sqlite3.ProgrammingError):
+        connections[0].execute("SELECT 1")
+
+
 def test_invalid_database_path_type():
     """Invalid database path types should be rejected."""
 
@@ -125,6 +199,29 @@ def test_saved_event_can_be_retrieved(persistence):
 
     assert len(events) == 1
     assert events[0] == event
+
+
+def test_save_rolls_back_on_database_error(persistence):
+    """save() should rollback when the database insert fails."""
+
+    persistence._connection.execute(
+        """
+        CREATE TRIGGER fail_execution_event_insert
+        BEFORE INSERT ON execution_events
+        BEGIN
+            SELECT RAISE(ABORT, 'forced insert failure');
+        END;
+        """
+    )
+    persistence._connection.commit()
+
+    event = make_event(execution_id="rollback-exec")
+
+    with pytest.raises(ExecutionEventPersistenceError):
+        persistence.save(event)
+
+    assert persistence.count("rollback-exec") == 0
+    assert persistence._connection.in_transaction is False
 
 
 # ============================================================
@@ -294,12 +391,56 @@ def test_get_latest_returns_latest_event(persistence):
     assert latest == events[-1]
 
 
+def test_get_latest_uses_insertion_order_not_timestamp(
+    persistence,
+):
+    """Latest event should be determined by insertion order."""
+
+    first_event = make_event(
+        timestamp=datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc),
+    )
+
+    second_event = make_event(
+        event_type=ExecutionEventType.EXECUTION_COMPLETED,
+        timestamp=datetime(2026, 11, 24, 10, 0, tzinfo=timezone.utc),
+    )
+
+    persistence.save_many([first_event, second_event])
+
+    latest = persistence.get_latest("exec-1")
+
+    assert latest == second_event
+
+
 def test_get_latest_unknown_execution_returns_none(
     persistence,
 ):
     """Unknown executions should return None."""
 
     assert persistence.get_latest("unknown") is None
+
+
+def test_get_latest_does_not_load_all_events(
+    persistence,
+    monkeypatch,
+):
+    """get_latest() should fetch only the latest event."""
+
+    event = make_event()
+    persistence.save(event)
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError(
+            "get_latest() should not load all events."
+        )
+
+    monkeypatch.setattr(
+        persistence,
+        "get_events",
+        fail_if_called,
+    )
+
+    assert persistence.get_latest("exec-1") == event
 
 
 # ============================================================
@@ -628,6 +769,30 @@ def test_clear_unknown_execution_is_safe(persistence):
     persistence.clear("unknown")
 
     assert persistence.execution_ids() == []
+
+
+def test_clear_rolls_back_on_database_error(persistence):
+    """clear() should rollback when deletion fails."""
+
+    event = make_event(execution_id="clear-rollback-exec")
+    persistence.save(event)
+
+    persistence._connection.execute(
+        """
+        CREATE TRIGGER fail_execution_event_delete
+        BEFORE DELETE ON execution_events
+        BEGIN
+            SELECT RAISE(ABORT, 'forced delete failure');
+        END;
+        """
+    )
+    persistence._connection.commit()
+
+    with pytest.raises(ExecutionEventPersistenceError):
+        persistence.clear("clear-rollback-exec")
+
+    assert persistence.get_events("clear-rollback-exec") == [event]
+    assert persistence._connection.in_transaction is False
 
 
 # ============================================================
