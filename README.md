@@ -14,10 +14,10 @@ The objective is not to build a collection of disconnected AI features. The obje
 
 | Property | Status |
 |---|---|
-| Repository Version | v0.98 |
+| Repository Version | v0.99 |
 | Current Development Milestone | v0.99 — Core Architecture Hardening |
 | Milestone Status | In Progress |
-| Latest Full Regression | 2530 passed / 0 failed |
+| Latest Full Regression | 2547 passed / 0 failed |
 | Python | 3.13+ |
 | Architecture | Foundation Development |
 | Development Philosophy | Architecture First |
@@ -505,6 +505,24 @@ The contract is based on object identity, not merely equivalent configuration.
 - Consistent event visibility across controller and emitter.
 - No duplicate event-store construction when an injected store can be reused.
 
+### Persistence-Backed Execution Event Store
+
+v0.99 introduces `PersistentExecutionEventStore`, an opt-in implementation that preserves the `ExecutionEventStore` interface while delegating event operations to an injected `ExecutionEventPersistence` backend.
+
+Key characteristics:
+
+- Preserves compatibility with the existing event-store interface.
+- Delegates recording, retrieval, counting, clearing, and snapshots to the persistence backend.
+- Does not maintain a duplicate in-memory event cache.
+- Supports SQLite through `SQLiteExecutionEventPersistence`.
+- Requires the same persistent store instance to be injected into the controller and emitter.
+- Leaves the default `ExecutionEventStore` in-memory.
+- Leaves persistence-backend lifecycle management to the caller.
+
+The SQLite orchestrator integration test validates a two-step execution and verifies that persisted events remain available after closing and reopening the SQLite backend.
+
+Persistent storage is opt-in and is not enabled automatically.
+
 ### v0.99 Validation
 
 The shared event-store integration was validated with:
@@ -512,7 +530,7 @@ The shared event-store integration was validated with:
 ```text
 Agent orchestrator context tests: 36 passed
 Agent orchestrator tests:         17 passed
-Full regression:                 2530 passed
+Full regression:                 2547 passed
 Failures:                            0
 ```
 
@@ -875,7 +893,11 @@ LIMIT 1
 
 The ordering is based on insertion order, not the event timestamp.
 
-The SQLite persistence implementation and the in-memory `ExecutionEventStore` are distinct components. The presence of the SQLite persistence implementation does not, by itself, mean that the in-memory event store automatically writes to SQLite. Their runtime integration remains a separate architecture task and must be verified independently.
+The SQLite persistence implementation and the in-memory `ExecutionEventStore` are distinct components. SQLite persistence is integrated through the opt-in `PersistentExecutionEventStore`, which implements the existing event-store interface and delegates operations to an injected persistence backend.
+
+When the same persistent store instance is injected into the controller and emitter before constructing `AgentOrchestrator`, both components share the canonical persistent event stream.
+
+The default `ExecutionEventStore` remains in-memory. SQLite-backed persistence is not enabled automatically. The integration is validated by an orchestrator test that verifies event persistence across SQLite backend closure and reopening.
 
 The event architecture is separate from final execution-result construction.
 
@@ -1246,7 +1268,7 @@ The objective is **behavioral confidence and architectural stability**.
 ```text
 Agent orchestrator context tests: 36 passed
 Agent orchestrator tests:         17 passed
-Full regression:                 2530 passed
+Full regression:                 2547 passed
 Failures:                            0
 ```
 
@@ -1254,11 +1276,19 @@ Failures:                            0
 
 ```text
 SQLite persistence tests: 52 passed
-Full regression:         2530 passed
+Full regression:         2547 passed
 Failures:                    0
 ```
 
-The SQLite persistence validation covers the persistence implementation. It does not establish automatic integration with the in-memory `ExecutionEventStore`; that runtime integration remains a separate architecture task.
+The SQLite persistence validation confirms the persistence implementation. Runtime integration is also verified through `PersistentExecutionEventStore`, an opt-in persistence-backed implementation that preserves the `ExecutionEventStore` interface.
+
+The persistent store delegates event recording, retrieval, counting, clearing, and snapshots to its injected `ExecutionEventPersistence` backend. It does not maintain a duplicate in-memory event cache.
+
+To enable SQLite-backed event storage, inject a `PersistentExecutionEventStore` backed by `SQLiteExecutionEventPersistence` as the same store instance into the controller and emitter before constructing `AgentOrchestrator`. The orchestrator then resolves the canonical shared store. The default `ExecutionEventStore` remains in-memory; persistent storage is not enabled automatically.
+
+The persistent store does not own or close its persistence backend. The caller is responsible for the backend lifecycle.
+
+The orchestrator integration test verifies a two-step execution and confirms that events remain available after closing and reopening the SQLite backend.
 
 ### Historical v0.97 Baseline
 
@@ -1710,14 +1740,14 @@ The goal is to create a **modular AI operating platform whose capabilities can g
 # Current Status Summary
 
 ```text
-Repository version:       v0.98
+Repository version:       v0.99
 Current milestone:        v0.99 Core Architecture Hardening
 Milestone status:         IN PROGRESS
-Current focus:            Shared ExecutionEventStore
-                          Canonical dependency resolution
+Current focus:            Persistent execution event infrastructure
+                          Canonical dependency resolution and persistent store integration
                           Controller / emitter consistency
-                          Architecture hardening
-Full regression:          2530 passed
+                          Persistence-backed event storage and architecture hardening
+Full regression:          2547 passed
 Failures:                 0
 Python:                   3.13+
 Architecture:             Foundation Development

@@ -1506,3 +1506,96 @@ def test_orchestrator_rejects_controller_and_emitter_with_different_stores():
             controller=controller,
             emitter=emitter,
         )
+
+def test_orchestrator_persists_execution_events_to_sqlite(tmp_path):
+
+    from modules.agent.persistent_execution_event_store import (
+        PersistentExecutionEventStore,
+    )
+    from modules.agent.sqlite_execution_event_persistence import (
+        SQLiteExecutionEventPersistence,
+    )
+
+    database_path = tmp_path / "orchestrator_events.sqlite3"
+
+    persistence = SQLiteExecutionEventPersistence(
+        database_path=database_path,
+    )
+
+    try:
+        event_store = PersistentExecutionEventStore(
+            persistence=persistence,
+        )
+
+        agent = create_agent()
+        tool = create_tool()
+
+        engine = create_engine()
+        engine.register_tool(tool)
+        agent.assign_tool(tool)
+
+        planner = AgentPlanner()
+
+        controller = AgentExecutionController(
+            event_store=event_store,
+        )
+
+        emitter = ExecutionEventEmitter(
+            store=event_store,
+        )
+
+        orchestrator = AgentOrchestrator(
+            engine=engine,
+            planner=planner,
+            controller=controller,
+            emitter=emitter,
+        )
+
+        plan = create_plan(
+            planner,
+            agent,
+            step_count=2,
+        )
+
+        result = orchestrator.execute_plan(
+            agent,
+            plan,
+        )
+
+        assert result.success is True
+
+        assert orchestrator.controller.event_store is event_store
+        assert orchestrator.emitter.store is event_store
+
+        execution_ids = event_store.execution_ids()
+
+        assert len(execution_ids) == 1
+
+        execution_id = execution_ids[0]
+
+        persisted_events = event_store.get_events(
+            execution_id,
+        )
+
+        assert len(persisted_events) > 0
+        assert event_store.count(execution_id) == len(persisted_events)
+
+    finally:
+        persistence.close()
+
+    # Verify events survive closing and reopening the database.
+
+    reopened_persistence = SQLiteExecutionEventPersistence(
+        database_path=database_path,
+    )
+
+    try:
+        reopened_events = reopened_persistence.get_events(
+            execution_id,
+        )
+
+        assert len(reopened_events) == len(persisted_events)
+        assert reopened_events == persisted_events
+
+    finally:
+        reopened_persistence.close()
