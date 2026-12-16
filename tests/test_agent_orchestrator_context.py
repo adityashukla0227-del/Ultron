@@ -1599,3 +1599,45 @@ def test_orchestrator_persists_execution_events_to_sqlite(tmp_path):
 
     finally:
         reopened_persistence.close()
+
+
+def test_orchestrator_logs_event_emission_failure_and_continues(
+    monkeypatch,
+    caplog,
+):
+    agent = create_agent()
+    tool = create_tool()
+
+    orchestrator, planner = create_orchestrator(
+        agent,
+        tool,
+    )
+
+    plan = create_plan(
+        planner,
+        agent,
+        step_count=2,
+    )
+
+    def fail_emit(execution_id, **kwargs):
+        raise RuntimeError("Simulated event emission failure")
+
+    monkeypatch.setattr(
+        orchestrator.emitter,
+        "step_completed",
+        fail_emit,
+    )
+
+    with caplog.at_level("ERROR"):
+        result = orchestrator.execute_plan(
+            agent,
+            plan,
+        )
+
+    assert result.success is True
+
+    assert any(
+        "step_completed" in record.getMessage()
+        and record.exc_info is not None
+        for record in caplog.records
+    )

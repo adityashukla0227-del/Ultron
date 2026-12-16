@@ -17,7 +17,7 @@ The objective is not to build a collection of disconnected AI features. The obje
 | Repository Version | v0.99 |
 | Current Development Milestone | v0.99 — Core Architecture Hardening |
 | Milestone Status | In Progress |
-| Latest Full Regression | 2547 passed / 0 failed |
+| Latest Full Regression | 2548 passed / 0 failed |
 | Python | 3.13+ |
 | Architecture | Foundation Development |
 | Development Philosophy | Architecture First |
@@ -34,6 +34,7 @@ Current focus areas:
 - Execution event store ownership
 - Explicit dependency injection contracts
 - Controller and emitter integration
+- Logged best-effort event emission failure handling
 - Architecture boundary hardening
 - Regression stability
 - Documentation and version consistency
@@ -505,6 +506,16 @@ The contract is based on object identity, not merely equivalent configuration.
 - Consistent event visibility across controller and emitter.
 - No duplicate event-store construction when an injected store can be reused.
 
+### Event Emission Failure Policy
+
+Execution event emission follows a logged best-effort policy.
+
+- Exceptions raised during event emission are logged with the traceback.
+- Log records include the event-emitter method name and execution ID.
+- Event-emission failures do not interrupt the agent orchestration flow.
+- Failed events are not automatically retried or recovered and may be absent from the event store.
+- Logging uses Python's standard logging infrastructure; it does not introduce a separate event or logging subsystem.
+
 ### Persistence-Backed Execution Event Store
 
 v0.99 introduces `PersistentExecutionEventStore`, an opt-in implementation that preserves the `ExecutionEventStore` interface while delegating event operations to an injected `ExecutionEventPersistence` backend.
@@ -528,9 +539,9 @@ Persistent storage is opt-in and is not enabled automatically.
 The shared event-store integration was validated with:
 
 ```text
-Agent orchestrator context tests: 36 passed
+Agent orchestrator context tests: 38 passed
 Agent orchestrator tests:         17 passed
-Full regression:                 2547 passed
+Full regression:                 2548 passed
 Failures:                            0
 ```
 
@@ -1266,9 +1277,9 @@ The objective is **behavioral confidence and architectural stability**.
 ### Current v0.99 Development Validation
 
 ```text
-Agent orchestrator context tests: 36 passed
+Agent orchestrator context tests: 38 passed
 Agent orchestrator tests:         17 passed
-Full regression:                 2547 passed
+Full regression:                 2548 passed
 Failures:                            0
 ```
 
@@ -1276,7 +1287,7 @@ Failures:                            0
 
 ```text
 SQLite persistence tests: 52 passed
-Full regression:         2547 passed
+Full regression:         2548 passed
 Failures:                    0
 ```
 
@@ -1746,8 +1757,9 @@ Milestone status:         IN PROGRESS
 Current focus:            Persistent execution event infrastructure
                           Canonical dependency resolution and persistent store integration
                           Controller / emitter consistency
+                          Logged best-effort event emission failure handling
                           Persistence-backed event storage and architecture hardening
-Full regression:          2547 passed
+Full regression:          2548 passed
 Failures:                 0
 Python:                   3.13+
 Architecture:             Foundation Development

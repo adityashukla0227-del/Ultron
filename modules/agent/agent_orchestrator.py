@@ -80,6 +80,8 @@ ExecutionResult.
 
 from __future__ import annotations
 
+import logging
+
 from typing import Any, Dict, Optional
 
 from modules.agent.agent import Agent
@@ -107,6 +109,8 @@ from modules.agent.execution_event_store import (
     ExecutionEventStore,
 )
 from modules.agent.tool_result import ToolResult
+
+logger = logging.getLogger(__name__)
 
 
 class AgentOrchestratorError(Exception):
@@ -827,7 +831,11 @@ class AgentOrchestrator:
             )
 
         except Exception:
-            pass
+            logger.exception(
+                "Failed to emit execution event '%s' for execution '%s'.",
+                method_name,
+                execution_id,
+            )
 
     def _emit_execution_completed(
         self,
